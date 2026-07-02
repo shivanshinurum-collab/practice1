@@ -1,6 +1,8 @@
 import json
 from pydantic import BaseModel, Field
 from src.config import settings, logger
+from src.services.news_analyst import clean_and_extract_json
+
 
 # Pydantic schemas representing structured output
 class MemeVariationText(BaseModel):
@@ -163,13 +165,7 @@ class CaptionGeneratorService:
         
         raw_res = self._query_llm(prompt, title=title, summary=summary)
         try:
-            cleaned_res = raw_res.strip()
-            if cleaned_res.startswith("```json"):
-                cleaned_res = cleaned_res[7:]
-            if cleaned_res.endswith("```"):
-                cleaned_res = cleaned_res[:-3]
-            cleaned_res = cleaned_res.strip()
-            
+            cleaned_res = clean_and_extract_json(raw_res)
             data = json.loads(cleaned_res)
             return CaptionGenerationResult(**data)
         except Exception as e:

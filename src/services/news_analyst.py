@@ -5,6 +5,23 @@ from sqlalchemy.orm import Session
 from src.config import settings, logger
 from src.database import NewsArticle, Meme
 
+def clean_and_extract_json(raw_response: str) -> str:
+    """Extract and clean raw JSON response from markdown blocks or surrounding text."""
+    cleaned = raw_response.strip()
+    if "```json" in cleaned:
+        cleaned = cleaned.split("```json")[1].split("```")[0]
+    elif "```" in cleaned:
+        cleaned = cleaned.split("```")[1].split("```")[0]
+    
+    cleaned = cleaned.strip()
+    # Find matching brace for robustness
+    start_idx = cleaned.find("{")
+    end_idx = cleaned.rfind("}")
+    if start_idx != -1 and end_idx != -1:
+        cleaned = cleaned[start_idx:end_idx + 1]
+    return cleaned
+
+
 # Pydantic schema representing the LLM output structure for news analysis
 class NewsAnalysisResult(BaseModel):
     topic: str = Field(description="The primary high-level topic or domain of the article.")
@@ -179,14 +196,7 @@ class NewsAnalystService:
 
         # Parse and validate the response
         try:
-            # Strip markdown block formatting if present in the LLM response
-            cleaned_response = raw_response.strip()
-            if cleaned_response.startswith("```json"):
-                cleaned_response = cleaned_response[7:]
-            if cleaned_response.endswith("```"):
-                cleaned_response = cleaned_response[:-3]
-            cleaned_response = cleaned_response.strip()
-            
+            cleaned_response = clean_and_extract_json(raw_response)
             data = json.loads(cleaned_response)
             return NewsAnalysisResult(**data)
         except Exception as e:
@@ -208,13 +218,13 @@ class NewsAnalystService:
                 can_become_meme=False
             )
 
-    def process_pending_articles(self) -> int:
-        """Query and analyze all pending articles in the database."""
+    def process_pending_articles(self, limit: int = 10) -> int:
+        """Query and analyze pending articles in the database."""
         pending_articles = self.db.query(NewsArticle).filter(
             NewsArticle.processing_status == "pending"
-        ).order_by(NewsArticle.popularity_score.desc()).all()
+        ).order_by(NewsArticle.popularity_score.desc()).limit(limit).all()
         
-        logger.info(f"Found {len(pending_articles)} pending articles for AI analysis.")
+        logger.info(f"Found {len(pending_articles)} pending articles for AI analysis (limit: {limit}).")
         
         analyzed_count = 0
         for article in pending_articles:
@@ -242,10 +252,12 @@ class NewsAnalystService:
                     article.processing_status = "skipped"
                     logger.info(f"Article '{article.title[:40]}' skipped (Meme Potential Score: {analysis.meme_potential_score}).")
                 
+                self.db.commit()
                 analyzed_count += 1
             except Exception as e:
                 logger.error(f"Failed to analyze article {article.id}: {str(e)}")
+                self.db.rollback()
                 article.processing_status = "failed"
+                self.db.commit()
                 
-        self.db.commit()
         return analyzed_count
